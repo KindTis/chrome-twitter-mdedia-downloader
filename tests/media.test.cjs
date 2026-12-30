@@ -79,22 +79,27 @@ test("normalizes rendered photos and rejects thumbnails and untrusted domains", 
   assert.equal(evaluate('tweetMedia.originalPhoto("https://pbs.twimg.com.example.org/media/Photo.jpg")'), null);
 });
 
-test("queues each allowed file once and reports a partial failure", async () => {
-  const { context, load } = loadExtension();
+function loadBackground() {
+  const { context, load, evaluate } = loadExtension();
   const requested = [];
   let receive;
-  context.importScripts = load;
+  context.importScripts = (...files) => files.forEach(load);
   context.chrome = {
     runtime: { onMessage: { addListener: (listener) => { receive = listener; } } },
     downloads: {
       async download(options) {
         requested.push(options);
-        if (options.url.endsWith(".mp4")) throw new Error("Download blocked");
+        if (options.url.endsWith("/high.mp4")) throw new Error("Download blocked");
         return 1;
       },
     },
   };
   load("background.js");
+  return { context, evaluate, requested, receive };
+}
+
+test("queues each allowed file once and reports a partial failure", async () => {
+  const { requested, receive } = loadBackground();
   const message = {
     type: "download-tweet-media", id: "123", urls: [
       "https://pbs.twimg.com/media/Own?format=jpg&name=orig",
@@ -109,4 +114,42 @@ test("queues each allowed file once and reports a partial failure", async () => 
   });
   assert.deepEqual(JSON.parse(JSON.stringify(result)), { queued: 1, failed: 2 });
   assert.deepEqual(requested.map(({ filename }) => filename), ["123-1.jpg", "123-2.mp4"]);
+});
+
+for (const [photos, videos, gifs] of [[1,0,0], [4,0,0], [5,0,0], [10,0,0], [0,5,0], [3,3,1], [0,3,2], [100,0,0]]) {
+  test(`queues ${photos} photos, ${videos} videos and ${gifs} GIFs in order`, async () => {
+    const { context, evaluate, requested, receive } = loadBackground();
+    const count = photos + videos + gifs;
+    const expected = [];
+    const media = Array.from({ length: count }, (_, i) => {
+      if (i < photos) {
+        expected.push(`https://pbs.twimg.com/media/P${i}?format=jpg&name=orig`);
+        return { type: "photo", media_url_https: `https://pbs.twimg.com/media/P${i}.jpg` };
+      }
+      const url = `https://video.twimg.com/tweet_video/V${i}.mp4`;
+      expected.push(url);
+      const variant = { content_type: "video/mp4", url };
+      if (i >= photos + videos) return { type: "animated_gif", video_info: { variants: [variant] } };
+      return { type: "video", video_info: { variants: [
+        video.video_info.variants[0], { ...variant, bitrate: 2176000 },
+      ] } };
+    });
+    context.response = { data: { rest_id: "2137832094021902546", legacy: { extended_entities: { media } } } };
+    const post = evaluate("tweetMedia.fromResponse(response)[0]");
+    const result = await new Promise((resolve) => {
+      assert.equal(receive({ type: "download-tweet-media", ...post }, { url: "https://x.com/" }, resolve), true);
+    });
+    assert.deepEqual({ ...result }, { queued: count, failed: 0 });
+    assert.deepEqual(requested.map(item => item.url), expected);
+  });
+}
+
+test("reports invalid and oversized requests without starting downloads", () => {
+  const { requested, receive } = loadBackground();
+  for (const [urls, error] of [[[], "invalid-request"], [Array(101).fill(photo.media_url_https), "too-many"]]) {
+    let result;
+    receive({ type: "download-tweet-media", id: "123", urls }, { url: "https://x.com/" }, r => { result = r; });
+    assert.equal(result.error, error);
+  }
+  assert.equal(requested.length, 0);
 });

@@ -1,0 +1,1 @@
+const MAX_TWEET_MEDIA = 100;

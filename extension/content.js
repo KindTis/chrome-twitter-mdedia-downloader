@@ -1,6 +1,7 @@
 (() => {
   const articleSelector = 'article[data-testid="tweet"]';
   const cache = new Map();
+  const limitMessage = `게시물당 미디어는 최대 ${MAX_TWEET_MEDIA}개까지 다운로드할 수 있습니다.`;
   const iconNamespace = "http://www.w3.org/2000/svg";
   let scanScheduled = false;
 
@@ -77,16 +78,28 @@
       event.stopPropagation();
       if (!event.isTrusted || button.disabled || postId(article) !== id) return;
       const urls = mediaFor(article, id);
+      if (urls.length > MAX_TWEET_MEDIA) {
+        showStatus(limitMessage);
+        return;
+      }
       if (!urls.some(Boolean)) {
         showStatus("다운로드할 원본 주소를 찾지 못했습니다.");
         return;
       }
       button.disabled = true;
       try {
-        const { queued, failed } = await chrome.runtime.sendMessage({ type: "download-tweet-media", id, urls });
-        showStatus(failed ? queued + "개 시작 · " + failed + "개 실패" : queued + "개 다운로드 시작");
+        const { queued, failed, error } = await chrome.runtime.sendMessage({ type: "download-tweet-media", id, urls });
+        if (error === "too-many") {
+          showStatus(limitMessage);
+        } else if (error === "invalid-request") {
+          showStatus("다운로드 요청이 올바르지 않습니다.");
+        } else if (error) {
+          showStatus("다운로드 요청을 처리하지 못했습니다.");
+        } else {
+          showStatus(failed ? queued + "개 시작 · " + failed + "개 실패" : queued + "개 다운로드 시작");
+        }
       } catch {
-        showStatus("다운로드를 시작하지 못했습니다.");
+        showStatus("확장 프로그램에 연결하지 못했습니다. 페이지를 새로고침해 주세요.");
       } finally {
         button.disabled = false;
       }
@@ -122,10 +135,12 @@
       || event.data?.type !== "x-tweet-media" || !Array.isArray(event.data.posts)) return;
     for (const post of event.data.posts) {
       if (typeof post?.id !== "string" || !/^\d{1,20}$/.test(post.id) || !Array.isArray(post.urls)
-        || !post.urls.length || post.urls.length > 4) continue;
-      const urls = post.urls.map((url) => typeof url === "string" ? url : null);
+        || !post.urls.length) continue;
+      // Retain one extra slot so an oversized post cannot fall back to a partial DOM list.
+      const urls = post.urls.slice(0, MAX_TWEET_MEDIA + 1).map((url) => typeof url === "string" ? url : null);
       const current = cache.get(post.id);
-      if (current && current.filter(Boolean).length > urls.filter(Boolean).length) continue;
+      if (current && urls.length <= MAX_TWEET_MEDIA &&
+        (current.length > MAX_TWEET_MEDIA || current.filter(Boolean).length > urls.filter(Boolean).length)) continue;
       cache.delete(post.id);
       cache.set(post.id, urls);
       if (cache.size > 2000) cache.delete(cache.keys().next().value);

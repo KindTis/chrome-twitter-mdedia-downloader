@@ -1,4 +1,4 @@
-importScripts("media.js");
+importScripts("limits.js", "media.js");
 
 async function queueDownloads({ id, urls }) {
   let failed = 0;
@@ -30,7 +30,14 @@ async function queueDownloads({ id, urls }) {
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (message?.type !== "download-tweet-media" || !tweetMedia.isSite(sender.url)) return;
-  if (!tweetMedia.isId(message.id) || !Array.isArray(message.urls) || message.urls.length > 4) return;
-  queueDownloads(message).then(respond, () => respond({ queued: 0, failed: message.urls.length }));
+  if (!tweetMedia.isId(message.id) || !Array.isArray(message.urls) || !message.urls.length) {
+    respond({ error: "invalid-request" });
+    return;
+  }
+  if (message.urls.length > MAX_TWEET_MEDIA) {
+    respond({ error: "too-many" });
+    return;
+  }
+  queueDownloads(message).then(respond, () => respond({ error: "queue-failed" }));
   return true;
 });
